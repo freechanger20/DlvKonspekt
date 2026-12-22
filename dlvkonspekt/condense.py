@@ -271,12 +271,75 @@ def _parts(els, limit=2600):
     return [p for p in out if p]
 
 
+def _places(text):
+    """Каждое число в тексте с окружением: слова той же части фразы и соседние числа слева и справа."""
+    toks, words, cut, last = [], [], False, None
+    for raw in re.split(r"\s+", text):
+        if n := nums(raw):
+            toks.append(dict(n=n.pop(), left=set(words), right=set(), prev=last["n"] if last else "", next=""))
+            if last:
+                last["next"] = toks[-1]["n"]
+            last = toks[-1]
+            words, cut = [], False
+        elif raw.lower() in ("і", "й", "та", "и", "а"):
+            words, cut = [], True
+        else:
+            # однобуквенные единицы (В, А) важны, союзы и предлоги (і, з, в) нет
+            ws = [w.lower()[:4] for w in re.findall(r"[^\W\d_]+|[%°]", raw) if len(w) > 1 or not w.islower()]
+            words += ws
+            if toks and not cut:
+                toks[-1]["right"].update(ws)
+        if raw.endswith((",", ";", ".", "!", "?")):
+            words, cut = [], True
+        if raw.endswith((".", "!", "?")):           # числа из разных предложений не соседи
+            last = None
+    return toks
+
+
+def _shape(n):
+    return "ip" if re.match(r"\d+(?:\.\d+){3}", n) else "name" if re.search(r"[^\W\d_]", n) else "num"
+
+
+def swapped(els, blocks):
+    """Числа, которые в ответе стоят на месте другого числа из исходника («порт 1» с адресом порта 2)."""
+    src = [p for e in els for p in _places(e.text)]
+
+    def score(o, s, near, pair):
+        """Совпадение с той же стороны весит вдвое больше, чем с другой: порядок фраз модель менять может."""
+        r = 0
+        for a, b in (("left", "right"), ("right", "left")):
+            r += len(o[a] & s[a]) + 0.5 * len(o[a] & s[b] - s[a])
+        for a, b in (("prev", "next"), ("next", "prev")):
+            if near and o[a] and o[a] not in pair:
+                r += 2 if o[a] == s[a] else o[a] == s[b]
+        return r
+
+    bad = []
+    for o in (p for b in blocks for i in b.items for p in _places(i)):
+        own = [s for s in src if s["n"] == o["n"]]
+        for s in src:
+            if s["n"] == o["n"]:
+                continue
+            near = _shape(s["n"]) == _shape(o["n"])     # соседние числа сравнимы только у чисел одного вида
+            pair = (o["n"], s["n"])                     # по самим этим числам не понять, кто из них где
+            if score(o, s, near, pair) >= max((score(o, x, near, pair) for x in own), default=0) + 1:
+                bad.append(o["n"])
+                break
+    # «порты 1 и 2 имеют адреса A и B соответственно»: пары задаёт только порядок, его менять нельзя
+    rows = ["|".join(["", *(p["n"] for p in _places(i)), ""]) for b in blocks for i in b.items]
+    for snt in (x for e in els for x in sentences(e.text) if re.search(r"відповідно|соответственно", x, re.I)):
+        ns = [p["n"] for p in _places(snt)]
+        if len(ns) > 3 and not any("|".join(["", *ns, ""]) in x for x in rows):
+            bad += ns
+    return bad
+
+
 def verify(els, blocks):
     """Проверка ответа модели. -> (годится, предложения исходника, которые надо вернуть)."""
     src = "\n".join(e.text for e in els)
     out = "\n".join([b.title + "\n" + "\n".join(b.items) for b in blocks])
     ns, no = nums(src), nums(out)
-    if not out.strip() or no - ns:
+    if not out.strip() or no - ns or swapped(els, blocks):
         return False, []
     if len(out) > 1.15 * len(src) + 60:
         return False, []
