@@ -1,7 +1,7 @@
 ﻿[Setup]
 AppId={{6E0B6B0E-3B7C-4C9B-9E1C-D1A7C0B5E701}
 AppName=DlvKonspekt
-AppVersion={#Ver}
+AppVersion={#MyVer}
 DefaultDirName={localappdata}\Programs\DlvKonspekt
 PrivilegesRequired=lowest
 DisableProgramGroupPage=yes

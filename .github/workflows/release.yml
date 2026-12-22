@@ -76,7 +76,7 @@ jobs:
       - name: Installer
         shell: pwsh
         run: |
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DVer=1.0.${{ github.run_number }}" setup.iss
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DMyVer=1.0.${{ github.run_number }}" setup.iss
           if ($LASTEXITCODE) { exit 1 }
       - uses: softprops/action-gh-release@v2
         with:

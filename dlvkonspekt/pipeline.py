@@ -7,7 +7,7 @@ from pathlib import Path
 
 import cv2
 
-from . import condense, docx_out, layout, llm, ocr, paths
+from . import condense, docx_out, layout, llm, ocr, textfix
 
 
 class Cancelled(Exception):
@@ -30,6 +30,12 @@ def make(photos, out_dir, title="", lang="auto", model=None, progress=lambda pct
     if not any(pages):
         raise RuntimeError("На фото не нашлось текста. Проверьте резкость и освещение.")
     lg = max(set(langs), key=langs.count)
+    uni = textfix.unify([t for p in pages for e in p if e.kind != "command"
+                         for t in [e.text, *(c[4] for c in e.cells)]])
+    for e in (e for p in pages for e in p if e.kind != "command"):
+        e.text, e.cells = uni(e.text), [(*c[:4], uni(c[4])) for c in e.cells]
+    for d in doubts:
+        d.token = uni(d.token)
     full = [[(e.kind, e.text, e.cells) for e in p] for p in pages]
     notes, dropped = [], []
     secs = condense.merge(pages, notes)
@@ -60,7 +66,7 @@ def make(photos, out_dir, title="", lang="auto", model=None, progress=lambda pct
         except InterruptedError:
             raise Cancelled
         if fall:
-            warn = f"В {fall} местах ответ модели не прошёл проверку, там текст сокращён по правилам."
+            warn = f"Ответы модели, не прошедшие проверку: {fall}. Там текст сокращён по правилам."
     finally:
         if brain:
             brain.close()

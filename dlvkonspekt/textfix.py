@@ -13,7 +13,8 @@ IP = re.compile(r"(?<![\d.])(\d{1,3}(?:\.\d{1,3}){3})(/\d{1,2})?(?![\d])")
 _D = str.maketrans("OОоoIlІі|,", "000011111.")
 
 
-WORDS = {"ріпд": "ping", "ріпg": "ping", "рiпд": "ping", "VolP": "VoIP", "VоІР": "VoIP", "--": "—", "УГАМ": "VLAN"}
+WORDS = {"ріпд": "ping", "ріпg": "ping", "рiпд": "ping", "VolP": "VoIP", "VоІР": "VoIP", "--": "—", "УГАМ": "VLAN",
+         "МОІР": "VoIP", "УоІР": "VoIP", "УОІР": "VoIP", "МоІР": "VoIP", "УоТР": "VoIP"}
 PORT = re.compile(r"(?<![^\W\d_])([GСC6]|[FЕE]|[SЅ])([iіІ1l]|[aа]|[eе])([0-9]?)[oоOО0]/([0-9oOоО])(?![^\W\d_])")
 
 
@@ -39,6 +40,24 @@ def fix_word(w):
             return w.replace(core, _ACR[core])
     parts = re.split(r"([-/.,:;()])", w)
     return "".join(_fix_part(p) for p in parts)
+
+
+def unify(texts):
+    """«НК-1» то кириллицей, то латиницей: по всему документу берётся один, самый частый вариант."""
+    from collections import Counter, defaultdict
+    key = lambda t: "".join(LAT2CYR.get(c, c) for c in t)
+    var = defaultdict(Counter)
+    rx = re.compile(r"[^\W_]+(?:-[^\W_]+)*")
+    for t in texts:
+        for w in rx.findall(t):
+            if _CYR.search(key(w)) and all(c in LAT2CYR or c in CYR2LAT or not c.isalpha() for c in w):
+                var[key(w)][w] += 1
+    best = {}
+    for k, v in var.items():
+        if len(v) > 1:
+            top = max(v, key=lambda w: (v[w], bool(_CYR.search(w))))
+            best.update({w: top for w in v if w != top})
+    return (lambda t: rx.sub(lambda m: best.get(m[0], m[0]), t)) if best else (lambda t: t)
 
 
 def _fix_part(p):

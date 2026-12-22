@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from dlvkonspekt import condense as c, layout, llm, docx_out  # noqa: E402
 from dlvkonspekt.condense import Block  # noqa: E402
 from dlvkonspekt.ocr import El  # noqa: E402
-from dlvkonspekt.textfix import fix_ip, fix_word, ip_ok, is_cmd  # noqa: E402
+from dlvkonspekt.textfix import fix_ip, fix_word, ip_ok, is_cmd, unify  # noqa: E402
 
 
 def T(rows, photo=1):
@@ -37,6 +37,16 @@ def test_verify_returns_lost_warning():
         ok, back = c.verify(e, [Block("text", [bad])])
         assert ok and "Заборонено" in back[0]
     assert c.verify(e, [Block("important", ["Заборонено вмикати комплект без заземлення"])]) == (True, [])
+
+
+def test_arrange():
+    r = c.arrange([Block("list", ["Маса 18 кг", "Заборонено вмикати без заземлення"])], ["НК-1 — набір обладнання"])
+    assert [b.kind for b in r] == ["definition", "list", "important"]
+
+
+def test_unify():
+    f = unify(["НК-1 є", "НК-1", "HK-1 тут"])
+    assert f("HK-1 і IP") == "НК-1 і IP"
 
 
 def test_steps_count():
@@ -85,8 +95,8 @@ def test_layout_all_text_once(tmp_path):
 
 
 def test_llm_client(monkeypatch):
-    replies = [{"blocks": [{"type": "text", "title": "", "items": ["Маса 99 кг"]}]},
-               {"blocks": [{"type": "text", "title": "", "items": ["Маса комплекту 18 кг"]}]}]
+    replies = [{"blocks": [{"type": "text", "items": ["Маса 99 кг"]}]},
+               {"blocks": [{"type": "text", "items": ["Маса комплекту 18 кг"]}]}]
 
     class H(BaseHTTPRequestHandler):
         def do_POST(self):

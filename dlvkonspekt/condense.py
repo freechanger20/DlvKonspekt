@@ -238,8 +238,7 @@ def build(secs, llm=None, step=lambda t: None, dropped=None):
                 return
             for part in _parts(run):
                 res = None
-                body = [e for e in part if e.kind != "heading"]
-                if llm and sum(len(e.text) for e in body) > 160:
+                if llm and sum(len(e.text) for e in part) > 160:
                     res = llm.condense(s.title, part)
                     fall += res is None
                 s.blocks += res if res is not None else rule_run(part, dropped)
@@ -252,6 +251,9 @@ def build(secs, llm=None, step=lambda t: None, dropped=None):
             elif e.kind == "command":
                 flush()
                 _add(s.blocks, "commands", e.text)
+            elif e.kind == "heading":           # подзаголовки модель не видит и не может переставить
+                flush()
+                s.blocks.append(Block("sub", title=e.text))
             else:
                 run.append(e)
         flush()
@@ -266,10 +268,6 @@ def _parts(els, limit=2600):
             size = 0
         out[-1].append(e)
         size += len(e.text)
-    if len(out) > 1:                       # подзаголовок не остаётся в конце куска
-        for a, b in zip(out, out[1:]):
-            while a and a[-1].kind == "heading":
-                b.insert(0, a.pop())
     return [p for p in out if p]
 
 
@@ -298,6 +296,35 @@ def verify(els, blocks):
                 back.append(trim(snt))
                 no |= nums(snt)
     return True, back
+
+
+HARD = re.compile(r"заборон|не можна|небезпе|запрещ|нельзя|опасн", re.I)
+
+
+def arrange(blocks, back):
+    """Предупреждения всегда в отдельном блоке, возвращённые фразы на своих местах: определения первыми."""
+    out, warn = [], []
+    for b in blocks:
+        if b.kind == "steps":
+            out.append(b)
+            continue
+        warn += [i for i in b.items if b.kind == "important" or HARD.search(i)]
+        rest = [i for i in b.items if b.kind != "important" and not HARD.search(i)]
+        if rest:
+            out.append(Block(b.kind, rest))
+    defs = []
+    for t in back:
+        if WARN.search(t):
+            warn.append(t)
+        elif DEF.match(t) and not re.search(STOP, DEF.match(t)[1], re.I):
+            defs.append(t)
+        else:
+            out.append(Block("text", [t]))
+    if defs:
+        out.insert(0, Block("definition", defs))
+    if warn:
+        out.append(Block("important", list(dict.fromkeys(warn))))
+    return out
 
 
 def _covered(snt, blocks):

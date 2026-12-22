@@ -7,7 +7,7 @@ import time
 import urllib.request
 
 from . import paths
-from .condense import Block, verify
+from .condense import Block, arrange, verify
 
 HF = "https://huggingface.co/Qwen/Qwen3-VL-{0}-Instruct-GGUF/resolve/main/Qwen3VL-{0}-Instruct-Q4_K_M.gguf"
 MODELS = {"4B": HF.format("4B"), "8B": HF.format("8B")}
@@ -22,14 +22,13 @@ SYSTEM = """Ти стискаєш навчальний матеріал у ко�
 - терміни: тип definition, елемент у вигляді "Термін — пояснення";
 - нумерований порядок дій: тип steps, один елемент на кожен крок, кількість і порядок кроків не змінюй, без номерів;
 - переліки: тип list; решта: тип text, 1-2 короткі речення;
-- title заповнюй лише якщо в тексті є підзаголовок (рядок з ##), інакше порожній рядок;
+- кожне визначення з тексту має залишитися, у тому числі що таке сам предмет розділу;
 - виправляй явні помилки розпізнавання у звичайних словах, але не в числах і назвах."""
 
 SCHEMA = {"type": "object", "required": ["blocks"], "properties": {"blocks": {
     "type": "array", "minItems": 1, "maxItems": 14, "items": {
-        "type": "object", "required": ["type", "title", "items"], "properties": {
+        "type": "object", "required": ["type", "items"], "properties": {
             "type": {"enum": ["text", "definition", "list", "steps", "important"]},
-            "title": {"type": "string"},
             "items": {"type": "array", "minItems": 1, "maxItems": 30, "items": {"type": "string"}}}}}}}
 
 
@@ -124,7 +123,7 @@ class LLM:
 
     def condense(self, title, els):
         """-> блоки или None, если ответ не прошёл проверку (тогда работают правила)."""
-        mark = {"heading": "## ", "item": "- "}
+        mark = {"item": "- "}
         n, src = 0, []
         for e in els:
             n = n + 1 if e.kind == "step" else 0
@@ -136,16 +135,14 @@ class LLM:
                 raise InterruptedError
             try:
                 txt = self.ask(msgs)
-                blocks = [Block(b["type"], [i.strip() for i in b["items"] if i.strip()], b["title"].strip())
+                blocks = [Block(b["type"], [i.strip() for i in b["items"] if i.strip()])
                           for b in json.loads(txt)["blocks"]]
             except (ValueError, KeyError, OSError):
                 return None
             blocks = [b for b in blocks if b.items]
             ok, back = verify(els, blocks)
             if ok:
-                if back:
-                    blocks.append(Block("list", back))
-                return blocks
+                return arrange(blocks, back)
             msgs += [{"role": "assistant", "content": txt}, {"role": "user", "content":
                      "Помилка: змінені числа, додано зайве або змінена кількість кроків. Перепиши строго за текстом."}]
         return None
