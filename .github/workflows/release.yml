@@ -1,0 +1,86 @@
+name: Release EXE
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+env:
+  LLAMA: b12939
+  PYTHONUTF8: "1"
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Libraries
+        run: |
+          pip install -r requirements.txt pyinstaller pytest pdfplumber
+          python -m pytest -q tests
+      - name: Tesseract, llama.cpp
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          choco install tesseract innosetup -y --no-progress
+          mkdir vendor/tesseract, vendor/tessdata, vendor/llama | Out-Null
+          copy "C:\Program Files\Tesseract-OCR\tesseract.exe", "C:\Program Files\Tesseract-OCR\*.dll" vendor/tesseract
+          foreach ($l in "ukr", "rus", "eng", "osd") {
+            curl.exe -fsSL --retry 5 -o "vendor/tessdata/$l.traineddata" "https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/main/$l.traineddata"
+            if ($LASTEXITCODE) { exit 1 }
+          }
+          curl.exe -fsSL --retry 5 -o llama.zip "https://github.com/ggml-org/llama.cpp/releases/download/$env:LLAMA/llama-$env:LLAMA-bin-win-cpu-x64.zip"
+          if ($LASTEXITCODE) { exit 1 }
+          Expand-Archive llama.zip lt
+          $s = Get-ChildItem lt -Recurse -Filter llama-server.exe | Select-Object -First 1
+          copy $s.FullName vendor/llama
+          copy "$($s.DirectoryName)\*.dll" vendor/llama
+          foreach ($f in "msvcp140", "vcruntime140", "vcruntime140_1") { copy "C:\Windows\System32\$f.dll" vendor/llama; copy "C:\Windows\System32\$f.dll" vendor/tesseract }
+          Get-ChildItem vendor -Recurse -File | Select-Object Name, Length
+      - name: Build
+        shell: pwsh
+        run: |
+          pyinstaller -y --noconsole --name DlvKonspekt --icon icon.ico --add-data "dlvkonspekt/fonts;dlvkonspekt/fonts" --add-data "vendor;vendor" --add-data "icon.ico;." run.py
+          if ($LASTEXITCODE) { exit 1 }
+      - uses: actions/cache@v4
+        with:
+          path: models
+          key: qwen3vl-4b-q4
+      - name: Test built exe
+        shell: pwsh
+        run: |
+          python tests/make_samples.py samples
+          $env:DLV_MODELS = "$pwd\models"
+          $exe = "dist\DlvKonspekt\DlvKonspekt.exe"
+          Start-Process $exe -Wait -ArgumentList "--cli samples\foto1.jpg samples\foto2.jpg --out out\fast"
+          python tests/check_build.py out/fast
+          if ($LASTEXITCODE) { exit 1 }
+          Start-Process $exe -Wait -ArgumentList "--cli samples\foto1.jpg samples\foto2.jpg --out out\model --model 4B --download"
+          copy "$env:LOCALAPPDATA\DlvKonspekt\llama.log" out -ErrorAction SilentlyContinue
+          python tests/check_build.py out/model model
+          if ($LASTEXITCODE) { Get-Content out\llama.log -Tail 30 -ErrorAction SilentlyContinue; exit 1 }
+          Start-Process $exe -Wait -ArgumentList "--cli samples\foto3.jpg --out out\rus --model 4B"
+          Get-Content out\rus\result.json -Encoding utf8
+          $env:DLV_SHOT = "$pwd\out\window.png"
+          Start-Process $exe -Wait -ArgumentList "samples\foto1.jpg samples\foto2.jpg"
+          if (!(Test-Path out\window.png)) { echo "Window did not open"; exit 1 }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: check
+          path: out
+          retention-days: 3
+      - name: Installer
+        shell: pwsh
+        run: |
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DVer=1.0.${{ github.run_number }}" setup.iss
+          if ($LASTEXITCODE) { exit 1 }
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: DlvKonspekt 1.0.${{ github.run_number }}
+          make_latest: true
+          files: dist/DlvKonspekt-Setup.exe

@@ -1,0 +1,13 @@
+__pycache__/
+build/
+dist/
+vendor/
+out/
+samples/
+.pytest_cache/
+# фото и готовые конспекты в репозиторий не попадают
+*.jpg
+*.jpeg
+*.png
+*.pdf
+*.docx
