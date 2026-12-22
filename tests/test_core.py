@@ -68,6 +68,29 @@ def test_arrange():
     assert [b.kind for b in r] == ["definition", "list", "important"]
 
 
+def test_clean_model_answer():
+    e = [El("para", "Комплект є переносним набором. Маса комплекту становить 18 кг.")]
+    r = c.clean(e, [Block("definition", ["Комплект — переносний набір", "Маса — 18 кг"]),
+                    Block("important", ["Заборонено переносити комплект"]), Block("list", ["Маса — 18 кг"])])
+    assert [(b.kind, b.items) for b in r] == [("definition", ["Комплект — переносний набір"]), ("text", ["Маса — 18 кг"])]
+
+
+def test_verify_short_forms():
+    e = [El("para", "Уменьшить ток заряда в два раза. Хранить батарею при температуре от 0 до 25 градусов.")]
+    assert c.verify(e, [Block("list", ["ток заряда уменьшить в 2 раза", "хранить при 0–25 °C"])]) == (True, [])
+    assert not c.verify(e, [Block("list", ["хранить при 0–35 °C"])])[0]
+    assert not c.verify(e, [Block("list", ["хранить АКБ при 0–25 °C"])])[0]
+
+
+def test_two_warnings_both_kept():
+    a, b = "Заборонено вмикати комплект без заземлення.", "Заборонено вмикати комплект без нагляду інструктора."
+    e = [El("para", a + " " + b)]
+    m = [Block("important", ["Заборонено вмикати комплект без заземлення"])]
+    ok, back = c.verify(e, m)
+    assert ok and back == [b]
+    assert len(c.arrange(m, back)[-1].items) == 2
+
+
 def test_unify():
     f = unify(["НК-1 є", "НК-1", "HK-1 тут"])
     assert f("HK-1 і IP") == "НК-1 і IP"

@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from rapidfuzz import fuzz
 
 from .ocr import El
-from .textfix import digit_tokens, norm
+from .textfix import LAT2CYR, digit_tokens, norm
 
 L = {"ukr": dict(definition="Визначення", steps="Порядок дій", important="Важливо", commands="Команди", title="Конспект"),
      "rus": dict(definition="Определения", steps="Порядок действий", important="Важно", commands="Команды", title="Конспект")}
@@ -271,6 +271,9 @@ def _parts(els, limit=2600):
     return [p for p in out if p]
 
 
+PREP = set("до на за від із зі не ні та що як це для при під над про по из от об ни или что как это под без".split())
+
+
 def _places(text):
     """Каждое число в тексте с окружением: слова той же части фразы и соседние числа слева и справа."""
     toks, words, cut, last = [], [], False, None
@@ -285,7 +288,8 @@ def _places(text):
             words, cut = [], True
         else:
             # однобуквенные единицы (В, А) важны, союзы и предлоги (і, з, в) нет
-            ws = [w.lower()[:4] for w in re.findall(r"[^\W\d_]+|[%°]", raw) if len(w) > 1 or not w.islower()]
+            ws = [w.lower()[:4] for w in re.findall(r"[^\W\d_]+|[%°]", raw)
+                  if (len(w) > 1 or not w.islower()) and w.lower() not in PREP]
             words += ws
             if toks and not cut:
                 toks[-1]["right"].update(ws)
@@ -317,6 +321,8 @@ def swapped(els, blocks):
     bad = []
     for o in (p for b in blocks for i in b.items for p in _places(i)):
         own = [s for s in src if s["n"] == o["n"]]
+        if not own:
+            continue
         for s in src:
             if s["n"] == o["n"]:
                 continue
@@ -334,27 +340,78 @@ def swapped(els, blocks):
     return bad
 
 
-def verify(els, blocks):
-    """Проверка ответа модели. -> (годится, предложения исходника, которые надо вернуть)."""
+SPELLED = [r"од(?:ин|н\w{1,3})", r"дв(?:а|і|е|ох|ух|ом|ум)|вдвічі|вдвое", r"тр(?:и|ьох|[её]х|ьом|[её]м)|втроє|втрое",
+           r"чотир\w+|четыр\w+", r"п['’ʼ]?ят(?:ь|и)", r"ш[іе]ст(?:ь|и)", r"с[іе]м(?:ь|и)?", r"в[іо]с[іе]?м(?:ь|и)?",
+           r"дев['’ʼ]?ят(?:ь|и)", r"десят(?:ь|и)"]
+
+
+def _known(text):
+    """Числа, которые модель вправе написать: из текста, «два» цифрой 2, «от 0 до 25» как 0-25."""
+    ps = _places(text)
+    return nums(text) | {str(n) for n, x in enumerate(SPELLED, 1) if re.search(rf"\b(?:{x})\b", text, re.I)} | \
+        {f"{a['n']}-{a['next']}" for a in ps if a["n"].isdigit() and a["next"].isdigit() and int(a["n"]) < int(a["next"])}
+
+
+def _abbr(s):
+    """Сокращения большими буквами; одинаковые на вид латинские и кириллические буквы не различаются."""
+    return {"".join(LAT2CYR.get(ch, ch) for ch in w) for w in re.findall(r"[^\W\d_]{2,}", s) if w.isupper()}
+
+
+def clean(els, blocks):
+    """Убирает придуманные моделью запреты и обороты-пустышки, «определения» вида «Маса — 18 кг» делает текстом."""
+    ban = any(WARN.search(e.text) for e in els)
+    out, seen = [], []
+    for b in blocks:
+        for i in map(trim, b.items):
+            if b.kind != "steps":
+                if not i or (HARD.search(i) and not ban) or any(same(i, x) for x in seen):
+                    continue
+                seen.append(i)
+            kind, m = b.kind, DEF.match(i)
+            if kind == "definition" and not (m and len(m[1].split()) <= 6 and not re.match(r"(?:\S+\s+)?\d", m[2])):
+                kind = "text"
+            if kind == "important" and not ban:
+                kind = "text"
+            _add(out, kind, i)
+    return out
+
+
+def why(els, blocks, title=""):
+    """Что не так с ответом модели, её же словами для повторной попытки. Пустая строка: ответ годится."""
     src = "\n".join(e.text for e in els)
     out = "\n".join([b.title + "\n" + "\n".join(b.items) for b in blocks])
-    ns, no = nums(src), nums(out)
-    if not out.strip() or no - ns or swapped(els, blocks):
-        return False, []
+    if not out.strip():
+        return "порожня відповідь"
+    if new := nums(out) - _known(src):
+        return "цих чисел немає в тексті: " + ", ".join(sorted(new))
+    if bad := swapped(els, blocks):
+        return "ці числа стоять не на своєму місці: " + ", ".join(dict.fromkeys(bad))
+    if new := _abbr(out) - _abbr(src + "\n" + title):
+        return "цих скорочень немає в тексті, пиши слова повністю: " + ", ".join(sorted(new))
     if len(out) > 1.15 * len(src) + 60:
-        return False, []
+        return "відповідь довша за текст"
     words = lambda s: [w[:5] for w in re.findall(r"[^\W\d_]{5,}", s.lower())]
-    known, got = set(words(src)), words(out)
+    known, got = set(words(src + "\n" + title)), words(out)
     if got and sum(w not in known for w in got) / len(got) > 0.3:
-        return False, []
+        return "багато слів, яких немає в тексті"
     steps = [e for e in els if e.kind == "step"]
     if steps and sum(len(b.items) for b in blocks if b.kind == "steps") != len(steps):
+        return f"у блоці steps має бути кроків: {len(steps)}"
+    return ""
+
+
+def verify(els, blocks, title=""):
+    """Проверка ответа модели. -> (годится, предложения исходника, которые надо вернуть)."""
+    if why(els, blocks, title):
         return False, []
-    back = []
+    no = nums("\n".join([b.title + "\n" + "\n".join(b.items) for b in blocks]))
+    # диапазон 0-25 в ответе сохраняет и 0, и 25
+    no |= {x for n in no if re.fullmatch(r"\d+-\d+", n) for x in n.split("-")}
+    back, used = [], set()
     for e in els:
         for snt in (sentences(e.text) if e.kind == "para" else [e.text]):
             lost = nums(snt) - no
-            warn = WARN.search(snt) and not _covered(snt, blocks)
+            warn = WARN.search(snt) and not _covered(snt, blocks, used)
             if lost or warn:
                 back.append(trim(snt))
                 no |= nums(snt)
@@ -385,20 +442,22 @@ def arrange(blocks, back):
             out.append(Block("text", [t]))
     if defs:
         out.insert(0, Block("definition", defs))
+    # одно предупреждение двумя фразами: короткая не нужна, если в ней нет ни одного своего слова
+    ws = {t: {w[:5] for w in re.findall(r"[^\W\d_]{4,}", t.lower())} for t in warn}
+    warn = [t for t in ws if not any(ws[t] < ws[x] and nums(t) <= nums(x) for x in ws)]
     if warn:
-        out.append(Block("important", list(dict.fromkeys(warn))))
+        out.append(Block("important", warn))
     return out
 
 
-def _covered(snt, blocks):
-    """Предупреждение сохранено, только если в одной фразе есть и запрет, и о чём он."""
-    key = {m.lower()[:6] for m in WARN.findall(snt)}
-    ws = {w[:5] for w in re.findall(r"[^\W\d_]{5,}", snt.lower())}
-    for b in blocks:
-        for i in b.items:
-            low = i.lower()
-            if any(k in low for k in key) and len(ws & {w[:5] for w in re.findall(r"[^\W\d_]{5,}", low)}) >= 0.4 * len(ws):
-                if bool(re.search(r"заборон|не |запрещ|нельзя", snt, re.I)) <= bool(
-                        re.search(r"заборон|не |запрещ|нельзя", i, re.I)):
-                    return True
+def _covered(snt, blocks, used):
+    """Предупреждение сохранено, только если в одной фразе есть и запрет, и о чём он. Фраза засчитывается один раз."""
+    stem = lambda t: {w[:5] for w in re.findall(r"[^\W\d_]{5,}", t.lower())}
+    key, ws, neg = {m.lower()[:6] for m in WARN.findall(snt)}, stem(snt), re.compile(r"заборон|не |запрещ|нельзя", re.I)
+    fit = [(len(ws & stem(i)), i) for b in blocks for i in b.items
+           if i not in used and any(k in i.lower() for k in key) and bool(neg.search(snt)) <= bool(neg.search(i))]
+    n, best = max(fit, default=(0, ""))
+    if n and n >= 0.4 * len(ws):
+        used.add(best)
+        return True
     return False
